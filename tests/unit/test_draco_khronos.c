@@ -67,7 +67,7 @@ int
 main(void)
 {
     pgr_messages counted = { NULL, NULL, 0, 0, 0 };
-    pgr_glb_read_options o;
+    pgr_glb_read_options o = { 0 };
     pgr_scene s;
     const pgr_primitive *p;
     int per_side[6] = { 0, 0, 0, 0, 0, 0 };

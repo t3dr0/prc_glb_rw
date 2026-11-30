@@ -28,6 +28,12 @@
 typedef struct pgr_glb_read_options
 {
     pgr_messages *messages;  /* NULL: messages go to stderr */
+    /* 1: a base colour texture with no PNG or JPEG image this reader can use
+       (only WebP or KTX2, or bytes that are neither) is given a 1 x 1 grey
+       PNG instead of being skipped, so the primitives that use it keep their
+       texture coordinates. 0: it is skipped and the material is untextured.
+       Callers must zero the whole struct before setting fields. */
+    int placeholder_textures;
 } pgr_glb_read_options;
 
 /* Read a .glb, or a .gltf with its buffers in data URIs or in files beside

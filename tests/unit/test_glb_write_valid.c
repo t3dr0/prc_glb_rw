@@ -303,7 +303,7 @@ test_round_trip(const char *path, int glb)
     pgr_scene s, back;
     pgr_messages msg;
     pgr_glb_write_options wopt;
-    pgr_glb_read_options ropt;
+    pgr_glb_read_options ropt = { 0 };
 
     memset(&msg, 0, sizeof(msg));
     msg.fn = quiet;

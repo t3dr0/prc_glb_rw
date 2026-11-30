@@ -68,20 +68,25 @@
 
 /* Required extensions the reader accepts. Each loses only appearance that
    PRC cannot carry or that later steps approximate. Where something is
-   dropped, lost names it, and reading the file says so once. */
+   dropped, lost names it, and reading the file says so once. Where
+   placeholder textures stand in for what would be dropped, placeheld says
+   what happens instead. */
 static const struct
 {
     const char *name;
     const char *lost;        /* NULL: nothing dropped (handled or approximated) */
+    const char *placeheld;   /* NULL: placeholders change nothing */
 } accepted_required[] = {
-    { "KHR_texture_transform", NULL },
-    { "KHR_materials_unlit", NULL },
-    { "KHR_materials_transmission", "transparency through the surface" },
-    { "KHR_materials_specular", "specular strength and colour" },
-    { "KHR_materials_sheen", "the sheen layer of cloth-like surfaces" },
-    /* A texture whose only image is WebP is skipped, with its own warning
-       (load_texture); textures with a PNG or JPEG image are read as usual. */
-    { "EXT_texture_webp", "textures with only a WebP image" }
+    { "KHR_texture_transform", NULL, NULL },
+    { "KHR_materials_unlit", NULL, NULL },
+    { "KHR_materials_transmission", "transparency through the surface", NULL },
+    { "KHR_materials_specular", "specular strength and colour", NULL },
+    { "KHR_materials_sheen", "the sheen layer of cloth-like surfaces", NULL },
+    /* A texture whose only image is WebP is skipped, or given a placeholder,
+       with its own warning (load_texture); textures with a PNG or JPEG image
+       are read as usual. */
+    { "EXT_texture_webp", "textures with only a WebP image",
+      "textures with only a WebP image get a 1 x 1 grey placeholder" }
 };
 
 static const char *
@@ -134,7 +139,7 @@ file_stem(const char *path, char *buf, size_t size)
 }
 
 static int
-check_required_extensions(const cgltf_data *data, pgr_messages *msg)
+check_required_extensions(const cgltf_data *data, int placeholder, pgr_messages *msg)
 {
     cgltf_size i, k;
 
@@ -155,7 +160,9 @@ check_required_extensions(const cgltf_data *data, pgr_messages *msg)
             if (strcmp(ext, accepted_required[k].name) == 0)
             {
                 accepted = 1;
-                if (accepted_required[k].lost != NULL)
+                if (placeholder && accepted_required[k].placeheld != NULL)
+                    pgr_warn(msg, "the file requires %s; %s", ext, accepted_required[k].placeheld);
+                else if (accepted_required[k].lost != NULL)
                     pgr_warn(msg, "the file requires %s; its effect (%s) is left out", ext,
                              accepted_required[k].lost);
             }
@@ -501,13 +508,55 @@ wrap_mode(cgltf_wrap_mode w)
          : PGR_WRAP_REPEAT;
 }
 
+/* A 1 x 1 RGB PNG of grey (128, 128, 128): the image given to a texture
+   whose own image cannot be used, when placeholders are asked for. */
+static const uint8_t placeholder_png[69] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+    0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+    0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x68,
+    0x68, 0x68, 0x00, 0x00, 0x03, 0x04, 0x01, 0x81, 0x75, 0x2e, 0x01, 0xbc, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82
+};
+
+/* Add a scene texture for glTF texture ct holding placeholder_png, keeping
+   ct's name and sampler; *index is the new texture. */
+static int
+add_placeholder_texture(const cgltf_texture *ct, pgr_scene *scene, int *index)
+{
+    uint8_t *bytes = (uint8_t *)malloc(sizeof(placeholder_png));
+    pgr_texture *t;
+    int i;
+
+    if (bytes == NULL)
+        return PGR_ERR_NOMEM;
+    memcpy(bytes, placeholder_png, sizeof(placeholder_png));
+    i = pgr_scene_add_texture(scene, ct->name != NULL ? ct->name
+                              : ct->image != NULL ? ct->image->name : NULL, &t);
+    if (i < 0)
+    {
+        free(bytes);
+        return PGR_ERR_NOMEM;
+    }
+    t->bytes = bytes;
+    t->size = sizeof(placeholder_png);
+    t->mime = PGR_IMAGE_PNG;
+    if (ct->sampler != NULL)
+    {
+        t->wrap_s = wrap_mode(ct->sampler->wrap_s);
+        t->wrap_t = wrap_mode(ct->sampler->wrap_t);
+    }
+    *index = i;
+    return PGR_OK;
+}
+
 /* Add glTF texture ct to the scene the first time a material uses it:
    *index is its scene texture, or -1 when it cannot be used, which is
-   reported once here and leaves the material untextured. map holds what
-   was found for each glTF texture, -2 for not yet tried. */
+   reported once here and leaves the material untextured; with placeholder
+   set, such a texture gets placeholder_png instead, also reported. map
+   holds what was found for each glTF texture, -2 for not yet tried. */
 static int
 load_texture(const cgltf_data *data, const cgltf_texture *ct, const char *gltf_path, int *map,
-             pgr_scene *scene, int *index, pgr_messages *msg)
+             pgr_scene *scene, int placeholder, int *index, pgr_messages *msg)
 {
     cgltf_size ti = cgltf_texture_index(data, ct);
     const cgltf_image *im = ct->image;
@@ -527,8 +576,17 @@ load_texture(const cgltf_data *data, const cgltf_texture *ct, const char *gltf_p
     map[ti] = *index = -1;
     if (im == NULL)
     {
-        pgr_warn(msg, "texture %u has no PNG or JPEG image (only %s); it is skipped", (unsigned)ti,
-                 ct->has_webp ? "a WebP one" : ct->has_basisu ? "a KTX2 one" : "none at all");
+        pgr_warn(msg, "texture %u has no PNG or JPEG image (only %s); %s", (unsigned)ti,
+                 ct->has_webp ? "a WebP one" : ct->has_basisu ? "a KTX2 one" : "none at all",
+                 placeholder ? "a 1 x 1 grey placeholder is used, keeping its texture coordinates"
+                             : "it is skipped");
+        if (placeholder)
+        {
+            st = add_placeholder_texture(ct, scene, index);
+            if (st == PGR_OK)
+                map[ti] = *index;
+            return st;
+        }
         return PGR_OK;
     }
     ii = (unsigned)cgltf_image_index(data, im);
@@ -552,10 +610,19 @@ load_texture(const cgltf_data *data, const cgltf_texture *ct, const char *gltf_p
     st = view_bytes != NULL ? pgr_image_info(view_bytes, size, &mime, &w, &h) : PGR_ERR_PARSE;
     if (st != PGR_OK)
     {
-        pgr_warn(msg, "image %u is %s; texture %u is skipped", ii,
+        pgr_warn(msg, "image %u is %s; texture %u %s", ii,
                  st == PGR_ERR_UNSUPPORTED ? "not a PNG or JPEG"
-                 : "unreadable, or larger than this tool accepts", (unsigned)ti);
+                 : "unreadable, or larger than this tool accepts", (unsigned)ti,
+                 placeholder ? "gets a 1 x 1 grey placeholder, keeping its texture coordinates"
+                             : "is skipped");
         free(bytes);
+        if (placeholder)
+        {
+            st = add_placeholder_texture(ct, scene, index);
+            if (st == PGR_OK)
+                map[ti] = *index;
+            return st;
+        }
         return PGR_OK;
     }
     if (bytes == NULL)
@@ -609,7 +676,8 @@ bake_texture_transform(const cgltf_material *cm, float *uvs, uint32_t count)
 }
 
 static int
-read_materials(const cgltf_data *data, const char *gltf_path, pgr_scene *scene, pgr_messages *msg)
+read_materials(const cgltf_data *data, const char *gltf_path, pgr_scene *scene, int placeholder,
+               pgr_messages *msg)
 {
     cgltf_size i;
     int *map;
@@ -637,7 +705,7 @@ read_materials(const cgltf_data *data, const char *gltf_path, pgr_scene *scene, 
                               "a texture uses TEXCOORD_%d, and only TEXCOORD_0 is read; it is skipped", texcoord);
             else
             {
-                st = load_texture(data, view->texture, gltf_path, map, scene, &texture, msg);
+                st = load_texture(data, view->texture, gltf_path, map, scene, placeholder, &texture, msg);
                 if (st != PGR_OK)
                     break;
             }
@@ -1288,7 +1356,7 @@ pgr_glb_read(const char *path, const pgr_glb_read_options *options, pgr_scene *s
         pgr_error(msg, "%s: %s", path, result_text(r));
         return r == cgltf_result_out_of_memory ? PGR_ERR_NOMEM : PGR_ERR_PARSE;
     }
-    st = check_required_extensions(data, msg);
+    st = check_required_extensions(data, options != NULL ? options->placeholder_textures : 0, msg);
     if (st == PGR_OK)
         st = check_layout(data, msg);
     if (st == PGR_OK)
@@ -1315,7 +1383,8 @@ pgr_glb_read(const char *path, const pgr_glb_read_options *options, pgr_scene *s
                       (unsigned)data->scenes_count, (unsigned)(chosen - data->scenes));
 
     if (st == PGR_OK)
-        st = read_materials(data, path, scene, msg);
+        st = read_materials(data, path, scene,
+                            options != NULL ? options->placeholder_textures : 0, msg);
     if (st == PGR_OK)
         st = read_meshes(data, scene, msg);
     if (st == PGR_OK)

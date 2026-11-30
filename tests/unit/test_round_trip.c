@@ -59,7 +59,7 @@ glb_prc_glb(const char *name, int (*make)(const char *), int triangles, pgr_scen
             pgr_prc_read_stats *rs)
 {
     char glb[256], prc[256];
-    pgr_glb_read_options ro;
+    pgr_glb_read_options ro = { 0 };
     pgr_prc_write_options wo;
     pgr_prc_read_options pro;
     int st;
@@ -116,7 +116,7 @@ rt3(const char *file)
     pgr_prc_read_stats rs;
     pgr_prc_write_options wo;
     pgr_prc_read_options pro;
-    pgr_glb_read_options ro;
+    pgr_glb_read_options ro = { 0 };
     pgr_glb_write_options gwo;
     scene_diff d;
     const char *slash;
@@ -245,7 +245,7 @@ static int
 trip(const char *in, const char *prc, const char *out, int triangles)
 {
     pgr_scene s;
-    pgr_glb_read_options ro;
+    pgr_glb_read_options ro = { 0 };
     pgr_prc_write_options wo;
     pgr_prc_read_options pro;
     pgr_glb_write_options gwo;

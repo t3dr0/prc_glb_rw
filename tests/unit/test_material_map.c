@@ -192,13 +192,16 @@ quiet(void *user, int is_error, const char *text)
 /* Read the glTF at path, write it as PRC with o (its messages captured in
    msg), read the PRC back. The scene as read is left in *scene when it is
    not NULL. */
+/* The reader's placeholder_textures for convert: 0 except where a test sets it. */
+static int convert_placeholder;
+
 static int
 convert(const char *path, const pgr_prc_write_options *o_in, pgr_messages *msg,
         pgr_prc_write_stats *st, readback *rb, pgr_scene *scene_out)
 {
     char prc[300];
     pgr_prc_write_options o = *o_in;
-    pgr_glb_read_options ro;
+    pgr_glb_read_options ro = { 0 };
     pgr_scene s;
     int r;
 
@@ -208,6 +211,7 @@ convert(const char *path, const pgr_prc_write_options *o_in, pgr_messages *msg,
     msg->fn = quiet;
     o.messages = msg;
     ro.messages = msg;
+    ro.placeholder_textures = convert_placeholder;
     snprintf(prc, sizeof(prc), "%s%s.prc", path, o.triangles ? "_tri" : "");
     pgr_scene_init(&s);
     r = pgr_glb_read(path, &ro, &s);
@@ -519,7 +523,7 @@ static int
 convert_with(const char *path, void (*edit)(pgr_scene *), readback *rb)
 {
     char prc[300];
-    pgr_glb_read_options ro;
+    pgr_glb_read_options ro = { 0 };
     pgr_prc_write_options o;
     pgr_messages msg;
     pgr_scene s;
@@ -732,6 +736,36 @@ test_textures_skipped(void)
     PGR_CHECK(convert("mm_tex_gif.gltf", &o, &msg, &st, &rb, NULL) == 0);
     PGR_CHECK(st.textured == 0 && st.materials == 1 && msg.warnings == 1);
     PGR_CHECK(rb.nfaces == 1 && !rb.f[0].is_texture && near3(rb.f[0].diffuse, S05, S05, S05, 0.004));
+
+    /* Only a WebP image (EXT_texture_webp, no source of its own): skipped. */
+    PGR_CHECK(fx_edited("mm_tex_webp.gltf", quad_textured_plain, "{\"source\":0}",
+                        "{\"extensions\":{\"EXT_texture_webp\":{\"source\":0}}}") == 0);
+    PGR_CHECK(convert("mm_tex_webp.gltf", &o, &msg, &st, &rb, NULL) == 0);
+    PGR_CHECK(st.textured == 0 && msg.warnings == 1);
+    PGR_CHECK(rb.nfaces == 1 && !rb.f[0].is_texture && rb.f[0].nv > 0 && !rb.f[0].uv_set[0]);
+
+    /* With placeholders, both get the 1 x 1 grey image and keep their
+       coordinates, with the one warning saying so. */
+    convert_placeholder = 1;
+    {
+        static const char *const files[2] = { "mm_tex_webp.gltf", "mm_tex_gif.gltf" };
+        pgr_scene s;
+        int i;
+
+        for (i = 0; i < 2; i++)
+        {
+            PGR_CHECK(convert(files[i], &o, &msg, &st, &rb, &s) == 0);
+            PGR_CHECK(s.num_textures == 1 && s.num_materials == 1 && s.materials[0].texture == 0);
+            if (s.num_textures == 1)
+                PGR_CHECK(s.textures[0].mime == PGR_IMAGE_PNG);
+            pgr_scene_free(&s);
+            PGR_CHECK(st.textured == 1 && msg.warnings == 1);
+            PGR_CHECK(rb.nfaces == 1 && rb.f[0].is_texture && rb.f[0].tex_w == 1 && rb.f[0].tex_h == 1);
+            if (rb.nfaces == 1)
+                PGR_CHECK(rb.f[0].nv >= 4 && uvs_are(&rb.f[0], ux, vy, 1e-3));
+        }
+    }
+    convert_placeholder = 0;
 
     /* Another TEXCOORD. */
     PGR_CHECK(fx_quad_textured("mm_tex_tc1.gltf", FX_IMAGE_VIEW, ",\"texCoord\":1", NULL, 1) == 0);

@@ -53,7 +53,7 @@ static pgr_messages msg = { quiet, NULL, 0, 0, 0 };
 static int
 read_glb(const char *path, pgr_scene *s)
 {
-    pgr_glb_read_options o;
+    pgr_glb_read_options o = { 0 };
 
     o.messages = &msg;
     pgr_scene_init(s);
@@ -447,7 +447,7 @@ reader_on_fixture(void)
 
     {
         pgr_messages counted = { NULL, NULL, 0, 0, 0 };
-        pgr_glb_read_options o;
+        pgr_glb_read_options o = { 0 };
 
         counted.fn = quiet;
         o.messages = &counted;

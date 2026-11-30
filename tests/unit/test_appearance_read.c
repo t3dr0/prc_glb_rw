@@ -58,7 +58,7 @@ trip(const char *path, int triangles, void (*edit)(pgr_scene *), pgr_scene *a, p
      pgr_prc_read_stats *rs)
 {
     char prc[256];
-    pgr_glb_read_options ro;
+    pgr_glb_read_options ro = { 0 };
     pgr_prc_write_options wo;
     pgr_prc_read_options pro;
     int st;
@@ -192,7 +192,7 @@ test_materials(int triangles)
 
     /* Written as glTF (KHR_materials_unlit) and read again: still unlit. */
     {
-        pgr_glb_read_options ro;
+        pgr_glb_read_options ro = { 0 };
         pgr_glb_write_options go;
         pgr_scene c;
         const char *glb = triangles ? "ar_unlit_back_tri.glb" : "ar_unlit_back.glb";
@@ -477,7 +477,7 @@ test_textures(int triangles)
     double tol = triangles ? 1e-6 : 1e-3;
     pgr_scene a, b, c;
     pgr_prc_read_stats rs;
-    pgr_glb_read_options ro;
+    pgr_glb_read_options ro = { 0 };
     pgr_glb_write_options go;
     pgr_prc_write_options wo;
     const pgr_primitive *pa, *pb;

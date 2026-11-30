@@ -22,6 +22,7 @@ colours and base colour textures, in both directions. Draco mesh compression
 ```
 nano_prc_glb_import <input.glb|input.gltf> [output.prc] [output.pdf]
                     [--triangles] [--no-normals] [--no-colors] [--no-texture]
+                    [--placeholder-texture]
                     [--quant-tolerance F] [--units mm|cm|m|in] [--no-axis-convert]
 nano_prc_glb_import --version
 ```
@@ -44,6 +45,11 @@ Output paths default to the input's name with `.prc` and `.pdf`.
   diagonal (default `1e-6`).
 - `--no-colors` leaves vertex colours out; `--no-texture` leaves textures and texture coordinates
   out.
+- A base colour texture whose image cannot be read (only WebP or KTX2, or bytes that are neither
+  PNG nor JPEG) is skipped with a warning, and its primitives are written without texture
+  coordinates. With `--placeholder-texture` it is given a 1 x 1 grey PNG instead, so its texture
+  coordinates are kept; the warning says so. Useful when the coordinates matter more than the image,
+  for example to measure their cost.
 - Points, skins, animations, morph targets, cameras and lights are skipped with one warning each.
 - A file that requires an extension is read when the extension is one of these, and refused
   (exit code 3) otherwise:
@@ -51,8 +57,9 @@ Output paths default to the input's name with `.prc` and `.pdf`.
   - `KHR_materials_transmission`, `KHR_materials_specular` and `KHR_materials_sheen`, whose effect
     (transparency through the surface, specular strength and colour, the sheen layer) PRC cannot
     carry: it is left out, with a warning naming the extension;
-  - `EXT_texture_webp`, also with a warning: a texture whose only image is WebP is skipped, with its
-    own warning, and the rest of the model is read;
+  - `EXT_texture_webp`, also with a warning: a texture whose only image is WebP is skipped (or,
+    with `--placeholder-texture`, given a placeholder image), with its own warning, and the rest of
+    the model is read;
   - `KHR_draco_mesh_compression`, in a build with Draco.
 - Draco-compressed primitives are decoded in a build with Draco. Without Draco, a primitive that
   also has an uncompressed copy is read from that copy, with a warning; a file whose meshes are only

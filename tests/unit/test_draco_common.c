@@ -59,7 +59,7 @@ static const unsigned char not_draco[16] = { 'n', 'o', 't', ' ', 'D', 'r', 'a', 
 static int
 read_file(const char *path, pgr_scene *scene, log_t *l, pgr_messages *m)
 {
-    pgr_glb_read_options o;
+    pgr_glb_read_options o = { 0 };
 
     memset(l, 0, sizeof(*l));
     memset(m, 0, sizeof(*m));

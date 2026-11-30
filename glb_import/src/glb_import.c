@@ -72,6 +72,9 @@ usage(FILE *out)
         "  --no-normals          leave the file's normals out; readers compute them\n"
         "  --no-colors           leave vertex colours out\n"
         "  --no-texture          leave textures and texture coordinates out\n"
+        "  --placeholder-texture give a texture whose image cannot be read (WebP,\n"
+        "                        KTX2, or not PNG or JPEG) a 1 x 1 grey image, keeping\n"
+        "                        its texture coordinates (default: skip the texture)\n"
         "  --quant-tolerance F   compressed tessellation's tolerance, as a fraction of\n"
         "                        the bounding-box diagonal (default %g)\n"
         "  --units mm|cm|m|in    units of the PRC (default mm)\n"
@@ -109,7 +112,7 @@ main(int argc, char **argv)
     pgr_prc_write_options wopt;
     pgr_prc_write_stats stats;
     pgr_messages msg;
-    pgr_glb_read_options ropt;
+    pgr_glb_read_options ropt = { 0 };
     pgr_scene scene;
     int i, st, rc;
 
@@ -137,6 +140,8 @@ main(int argc, char **argv)
             wopt.no_colors = 1;
         else if (strcmp(a, "--no-texture") == 0)
             wopt.no_textures = 1;
+        else if (strcmp(a, "--placeholder-texture") == 0)
+            ropt.placeholder_textures = 1;
         else if (strcmp(a, "--no-axis-convert") == 0)
             wopt.no_axis_convert = 1;
         else if (strcmp(a, "--quant-tolerance") == 0 && i + 1 < argc)

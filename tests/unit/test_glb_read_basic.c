@@ -54,12 +54,15 @@ typedef struct
     int status;
 } result;
 
+/* The reader's placeholder_textures for load: 0 except where a test sets it. */
+static int load_placeholder;
+
 /* Make the fixture under name with this pass's extension, and read it. */
 static void
 load(result *r, const char *name, int (*make)(const char *))
 {
     char path[256];
-    pgr_glb_read_options opt;
+    pgr_glb_read_options opt = { 0 };
 
     snprintf(path, sizeof(path), "read_%s%s", name, ext);
     memset(r, 0, sizeof(*r));
@@ -67,6 +70,7 @@ load(result *r, const char *name, int (*make)(const char *))
     r->msg.fn = collect;
     r->msg.user = r->last;
     opt.messages = &r->msg;
+    opt.placeholder_textures = load_placeholder;
     if (make(path) != 0)
     {
         fprintf(stderr, "could not write fixture %s\n", path);
@@ -344,7 +348,7 @@ static void
 test_refused_and_rejected(void)
 {
     result r;
-    pgr_glb_read_options opt;
+    pgr_glb_read_options opt = { 0 };
     FILE *f;
 
     load(&r, "requires_meshopt", make_meshopt);
@@ -403,6 +407,18 @@ test_refused_and_rejected(void)
         }
     }
 
+    /* With placeholders, the WebP warning says what is used instead, not
+       that the textures are left out. */
+    load_placeholder = 1;
+    load(&r, "requires_webp_placeholder", make_webp);
+    PGR_CHECK(r.status == PGR_OK);
+    PGR_CHECK(r.msg.warnings == 1 && r.msg.errors == 0);
+    PGR_CHECK(strstr(r.last, "EXT_texture_webp") != NULL);
+    PGR_CHECK(strstr(r.last, "placeholder") != NULL);
+    PGR_CHECK(strstr(r.last, "left out") == NULL);
+    pgr_scene_free(&r.scene);
+    load_placeholder = 0;
+
     load(&r, "bad_index", fx_bad_index);
     PGR_CHECK(r.status == PGR_ERR_PARSE);
     pgr_scene_free(&r.scene);
@@ -429,7 +445,7 @@ test_refused_and_rejected(void)
 static int
 read_file_status(const char *path, result *r)
 {
-    pgr_glb_read_options opt;
+    pgr_glb_read_options opt = { 0 };
 
     memset(r, 0, sizeof(*r));
     pgr_scene_init(&r->scene);
