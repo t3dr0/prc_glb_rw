@@ -45,8 +45,15 @@ Output paths default to the input's name with `.prc` and `.pdf`.
 - `--no-colors` leaves vertex colours out; `--no-texture` leaves textures and texture coordinates
   out.
 - Points, skins, animations, morph targets, cameras and lights are skipped with one warning each.
-- A file that requires an extension other than `KHR_texture_transform`, `KHR_materials_unlit` or
-  (in a build with Draco) `KHR_draco_mesh_compression` is refused (exit code 3).
+- A file that requires an extension is read when the extension is one of these, and refused
+  (exit code 3) otherwise:
+  - `KHR_texture_transform` and `KHR_materials_unlit`, which are carried over (see the table below);
+  - `KHR_materials_transmission`, `KHR_materials_specular` and `KHR_materials_sheen`, whose effect
+    (transparency through the surface, specular strength and colour, the sheen layer) PRC cannot
+    carry: it is left out, with a warning naming the extension;
+  - `EXT_texture_webp`, also with a warning: a texture whose only image is WebP is skipped, with its
+    own warning, and the rest of the model is read;
+  - `KHR_draco_mesh_compression`, in a build with Draco.
 - Draco-compressed primitives are decoded in a build with Draco. Without Draco, a primitive that
   also has an uncompressed copy is read from that copy, with a warning; a file whose meshes are only
   in Draco form is refused (exit code 3). See [Draco](#draco).

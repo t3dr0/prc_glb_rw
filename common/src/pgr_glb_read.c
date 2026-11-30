@@ -66,11 +66,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Required extensions the reader accepts. Both lose only appearance that
-   later steps handle or approximate. */
-static const char *const accepted_required[] = {
-    "KHR_texture_transform",
-    "KHR_materials_unlit"
+/* Required extensions the reader accepts. Each loses only appearance that
+   PRC cannot carry or that later steps approximate. Where something is
+   dropped, lost names it, and reading the file says so once. */
+static const struct
+{
+    const char *name;
+    const char *lost;        /* NULL: nothing dropped (handled or approximated) */
+} accepted_required[] = {
+    { "KHR_texture_transform", NULL },
+    { "KHR_materials_unlit", NULL },
+    { "KHR_materials_transmission", "transparency through the surface" },
+    { "KHR_materials_specular", "specular strength and colour" },
+    { "KHR_materials_sheen", "the sheen layer of cloth-like surfaces" },
+    /* A texture whose only image is WebP is skipped, with its own warning
+       (load_texture); textures with a PNG or JPEG image are read as usual. */
+    { "EXT_texture_webp", "textures with only a WebP image" }
 };
 
 static const char *
@@ -141,8 +152,13 @@ check_required_extensions(const cgltf_data *data, pgr_messages *msg)
             return PGR_ERR_UNSUPPORTED;
         }
         for (k = 0; k < sizeof(accepted_required) / sizeof(accepted_required[0]); k++)
-            if (strcmp(ext, accepted_required[k]) == 0)
+            if (strcmp(ext, accepted_required[k].name) == 0)
+            {
                 accepted = 1;
+                if (accepted_required[k].lost != NULL)
+                    pgr_warn(msg, "the file requires %s; its effect (%s) is left out", ext,
+                             accepted_required[k].lost);
+            }
         if (!accepted)
         {
             pgr_error(msg, "the file requires the extension %s, which is not supported", ext);

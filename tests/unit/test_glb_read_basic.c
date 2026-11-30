@@ -101,6 +101,30 @@ make_unlit(const char *path)
     return fx_requires(path, "KHR_materials_unlit");
 }
 
+static int
+make_transmission(const char *path)
+{
+    return fx_requires(path, "KHR_materials_transmission");
+}
+
+static int
+make_specular(const char *path)
+{
+    return fx_requires(path, "KHR_materials_specular");
+}
+
+static int
+make_sheen(const char *path)
+{
+    return fx_requires(path, "KHR_materials_sheen");
+}
+
+static int
+make_webp(const char *path)
+{
+    return fx_requires(path, "EXT_texture_webp");
+}
+
 static void
 test_cubes(void)
 {
@@ -345,7 +369,39 @@ test_refused_and_rejected(void)
     /* An extension that only changes appearance is accepted. */
     load(&r, "requires_unlit", make_unlit);
     PGR_CHECK(r.status == PGR_OK);
+    PGR_CHECK(r.msg.warnings == 0);
     pgr_scene_free(&r.scene);
+
+    /* So are those whose effect PRC cannot carry, with one warning naming
+       the extension and what is left out; the mesh is read as usual. */
+    {
+        static const struct
+        {
+            const char *name;
+            int (*make)(const char *);
+            const char *ext_name;
+            const char *lost;
+        } lossy[] = {
+            { "requires_transmission", make_transmission, "KHR_materials_transmission", "transparency" },
+            { "requires_specular", make_specular, "KHR_materials_specular", "specular" },
+            { "requires_sheen", make_sheen, "KHR_materials_sheen", "sheen" },
+            { "requires_webp", make_webp, "EXT_texture_webp", "WebP" }
+        };
+        size_t i;
+        pgr_scene_stats st;
+
+        for (i = 0; i < sizeof(lossy) / sizeof(lossy[0]); i++)
+        {
+            load(&r, lossy[i].name, lossy[i].make);
+            PGR_CHECK(r.status == PGR_OK);
+            PGR_CHECK(r.msg.warnings == 1 && r.msg.errors == 0);
+            PGR_CHECK(strstr(r.last, lossy[i].ext_name) != NULL);
+            PGR_CHECK(strstr(r.last, lossy[i].lost) != NULL);
+            pgr_scene_get_stats(&r.scene, &st);
+            PGR_CHECK(st.triangles == 1);
+            pgr_scene_free(&r.scene);
+        }
+    }
 
     load(&r, "bad_index", fx_bad_index);
     PGR_CHECK(r.status == PGR_ERR_PARSE);
