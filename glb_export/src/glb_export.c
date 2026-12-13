@@ -60,6 +60,11 @@ usage(FILE *out)
         "\n"
         "  --units mm|cm|m|in    units of the PRC (default mm)\n"
         "  --no-axis-convert     keep the PRC's +Z up instead of turning it to +Y up\n"
+        "  --quality LEVEL       how finely geometry stored only as exact geometry is\n"
+        "                        tessellated: fast (the default), medium or exact\n"
+        "  --exact-geom-only     make every part from its exact geometry, ignoring the\n"
+        "                        stored tessellations; if that fails, or the file has no\n"
+        "                        exact geometry, the stored ones are used\n"
         "  --draco               compress triangle meshes with Draco\n"
         "                        (KHR_draco_mesh_compression; needs a build with Draco)\n"
         "  --draco-qpos N        Draco quantisation bits for positions (default 14),\n"
@@ -83,6 +88,32 @@ int_arg(const char *s, int lo, int hi, int *out)
         return 0;
     *out = (int)v;
     return 1;
+}
+
+/* An option's quality level, "fast", "medium" or "exact" in any case, into *out as 0, 1 or 2 (nanoPRC's
+   prc_api_quality); 0 when s is not one. */
+static int
+quality_arg(const char *s, int *out)
+{
+    static const char *const names[3] = { "fast", "medium", "exact" };
+    int k;
+
+    for (k = 0; k < 3; k++)
+    {
+        const char *n = names[k], *c = s;
+
+        while (*n != '\0' && (*c | 0x20) == *n)
+        {
+            n++;
+            c++;
+        }
+        if (*n == '\0' && *c == '\0')
+        {
+            *out = k;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int
@@ -117,6 +148,17 @@ main(int argc, char **argv)
         }
         if (strcmp(a, "--no-axis-convert") == 0)
             ropt.no_axis_convert = 1;
+        else if (strcmp(a, "--exact-geom-only") == 0)
+            ropt.exact_geom_only = 1;
+        else if (strcmp(a, "--quality") == 0)
+        {
+            if (i + 1 >= argc || !quality_arg(argv[++i], &ropt.quality))
+            {
+                fprintf(stderr, TOOL ": --quality takes fast, medium or exact\n");
+                return PGR_EXIT_USAGE;
+            }
+            ropt.have_quality = 1;
+        }
         else if (strcmp(a, "--draco") == 0)
             wopt.draco = 1;
         else if (strcmp(a, "--draco-qpos") == 0 || strcmp(a, "--draco-qnorm") == 0
@@ -217,7 +259,9 @@ main(int argc, char **argv)
     if (st == PGR_OK)
         printf("Wrote %s: %u nodes, %u meshes, %u primitives, %u triangles, %u line segments%s\n",
                output, stats.nodes, stats.meshes, stats.primitives, stats.triangles,
-               stats.segments, stats.skipped ? " (markups or exact geometry skipped)" : "");
+               stats.segments, stats.skipped ? " (markups skipped)" : "");
+    if (st == PGR_OK && stats.exact > 0)
+        printf("%u exact geometry parts were tessellated from their B-rep\n", stats.exact);
     rc = pgr_exit_code(st);
     pgr_scene_free(&scene);
     return rc;

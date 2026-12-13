@@ -107,6 +107,13 @@ exit_code(export_draco_tuning_alone 1 nano_prc_glb_export placeholder.prc out.gl
 exit_code(export_draco_qpos_range   1 nano_prc_glb_export placeholder.prc out.glb --draco --draco-qpos 31)
 exit_code(export_draco_speed_range  1 nano_prc_glb_export placeholder.prc out.glb --draco --draco-speed 11)
 exit_code(export_draco_not_a_number 1 nano_prc_glb_export placeholder.prc out.glb --draco --draco-quv 8x)
+
+# Exact geometry options: a level that is not fast, medium or exact is a usage error. A file with no exact
+# geometry still exports with --exact-geom-only, from its stored tessellations (nanoPRC's example cube).
+exit_code(export_quality_invalid 1 nano_prc_glb_export placeholder.prc out.glb --quality fine)
+exit_code(export_quality_missing 1 nano_prc_glb_export placeholder.prc out.glb --quality)
+set(PGR_EXACT_CUBE_PDF "$<TARGET_PROPERTY:nano_prc,SOURCE_DIR>/examples/cube.pdf")
+exit_code(export_exact_only_fallback 0 nano_prc_glb_export ${PGR_EXACT_CUBE_PDF} cube_exact.glb --exact-geom-only --quality medium)
 if(PRC_GLB_WITH_DRACO)
     # A real model through both tools with Draco: nanoPRC's example cube.
     set(PGR_CUBE_PDF "$<TARGET_PROPERTY:nano_prc,SOURCE_DIR>/examples/cube.pdf")

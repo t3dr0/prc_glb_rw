@@ -111,6 +111,7 @@ Output paths default to the input's name with `.prc` and `.pdf`.
 ```
 nano_prc_glb_export <input.pdf|input.prc> <output.glb|output.gltf>
                     [--units mm|cm|m|in] [--no-axis-convert]
+                    [--quality fast|medium|exact] [--exact-geom-only]
                     [--draco] [--draco-qpos N] [--draco-qnorm N] [--draco-quv N]
                     [--draco-qcolor N] [--draco-speed N]
 nano_prc_glb_export --version
@@ -125,6 +126,7 @@ Writes binary glTF for `.glb`, and JSON with a `.bin` of the same name beside it
 | part, and the representation items nested in it | the node's mesh; products drawing the same stored tessellations share one mesh |
 | plain or compressed tessellation | triangle primitives, one per appearance (material, texture, vertex colours); fans and strips are triangulated |
 | wire tessellation | a line primitive (`LINES`) |
+| exact geometry (B-rep) of a part with no stored tessellation | triangle primitives, tessellated by nanoPRC at `--quality`, one per material; the body's wire edges are left out |
 | material | a glTF material (below) |
 | vertex colours | `COLOR_0`, converted to linear, with a white base colour (below) |
 | texture coordinates | `TEXCOORD_0`, as nanoPRC gives them: already in glTF's convention, any texture transform applied |
@@ -135,8 +137,13 @@ Writes binary glTF for `.glb`, and JSON with a `.bin` of the same name beside it
   the import added to convert units and axes is recognised and removed.
 - A product or part with no stored name is read by nanoPRC as "Unnamed Product"; it is written
   unnamed.
-- Markups and exact geometry are skipped. A tessellation nanoPRC cannot read is left out, with a
-  warning, and the rest of the file is written.
+- Exact geometry: a part that has no stored tessellation is made from its exact geometry by nanoPRC.
+  `--quality` says how finely: `fast` (the default), `medium` (about twice the triangles) or `exact`
+  (the finest and slowest). `--exact-geom-only` makes every part from its exact geometry and ignores the
+  stored tessellations, to see what the exact geometry gives; if that fails, or the file has none, the
+  stored tessellations are used instead, with a warning.
+- Markups are skipped. A tessellation nanoPRC cannot read is left out, with a warning, and the rest of
+  the file is written.
 
 ### Materials, colours and textures
 

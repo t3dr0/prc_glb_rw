@@ -39,8 +39,11 @@
 
    Appearance is the inverse of pgr_prc_write's (see pgr_prc.h).
 
-   Markups and exact geometry are skipped with a warning, and a
-   tessellation nanoPRC cannot read is left out with one. */
+   Markups are skipped with a warning, and a tessellation nanoPRC cannot
+   read is left out with one. A part that has no stored tessellation is made
+   from its exact geometry (a B-rep), tessellated by nanoPRC at the quality
+   in the options; with exact_geom_only every part is, and the stored
+   tessellations are used only if that fails. */
 
 #include "pgr_prc.h"
 #include "pgr_image.h"
@@ -111,12 +114,22 @@ typedef struct
     int translucent;            /* 1: the image has an alpha channel that is not opaque everywhere */
 } tex_key;
 
+/* In a list of the tessellations a part draws, an entry with this bit is an exact geometry object, numbered
+   by the rest; one without is a stored tessellation. */
+#define EXACT_ENTRY 0x80000000u
+
+/* The status of a read that was asked for exact geometry only and could not have it, before anything was
+   added to the scene; pgr_prc_read then reads the stored tessellations. */
+#define PGR_EXACT_UNUSABLE (-1000)
+
 typedef struct
 {
     prc_context *ctx;
     prc_api_data data;
     prc_api_product *tree;
     prc_api_tess *tess;
+    prc_api_tess *exact;        /* the exact geometry objects, made by nanoPRC */
+    uint32_t nexact;
     uint8_t *unread;            /* per tessellation: 1 when its vertices could not be read */
     uint32_t nt;
     pgr_scene *s;
@@ -1030,6 +1043,94 @@ add_surface(reader *r, uint32_t k, pgr_mesh *mesh)
     return st;
 }
 
+/* One exact geometry object (PRC_API_EXACT_GEOM), which nanoPRC made from a body's exact geometry, as triangle
+   primitives of mesh. Its faces are numbered across its shells, as prc_api_get_face_vertices and
+   prc_api_get_graphics_primitive number them. A face is drawn in its material, or in its style's colour; exact
+   geometry carries no textures, and its wire edges are left out. */
+static int
+add_exact(reader *r, uint32_t k, pgr_mesh *mesh)
+{
+    prc_api_tess *t = &r->exact[k];
+    group_list gl = { NULL, 0, 0, NULL, { 0 }, 0 };
+    u32_list tri = { NULL, 0, 0 };
+    uint32_t flat = 0, sh, m;
+    size_t i, j;
+    int st = PGR_OK;
+
+    groups_place(&gl, r->xf);
+    for (sh = 0; sh < (uint32_t)t->num_shells && st == PGR_OK; sh++)
+    {
+        for (i = 0; i < t->shells[sh].num_faces && st == PGR_OK; i++, flat++)
+        {
+            const prc_api_face *face = &t->shells[sh].shell_faces[i];
+            prc_api_vertex *vertices = NULL;
+            uint32_t nv = 0;
+            prc_api_tess_vertex_buffer b;
+            prc_api_material material;
+            appearance a;
+            vertex_map vm = { NULL, NULL };
+            int uniform, mat, gi;
+
+            if (face->is_exact_geom_wire)
+                continue;
+            if (prc_api_get_face_vertices(r->ctx, t, flat, &nv, &vertices) < 0 || vertices == NULL || nv == 0)
+                continue;
+            b.num_vertices = nv;
+            b.capacity = nv;
+            b.vertices = vertices;
+
+            tri.n = 0;
+            for (j = 0; j < face->num_graphic_primitives && st == PGR_OK; j++)
+            {
+                prc_api_graphic_primitive gp;
+
+                if (prc_api_get_graphics_primitive(r->ctx, r->data, t, flat, j, &gp) < 0)
+                    continue;
+                st = add_triangles(&gp, nv, 0, &tri);
+            }
+            if (st != PGR_OK || tri.n == 0)
+                continue;
+
+            memset(&a, 0, sizeof(a));
+            a.texture = -1;
+            a.material = NULL;
+            if (face->is_material)
+            {
+                memset(&material, 0, sizeof(material));
+                prc_api_get_face_material(r->ctx, t, &material, flat);
+                a.material = &material;
+            }
+            a.colored = vertex_colors(&b, a.material != NULL ? a.material->diffuse : NULL, &a.translucent, &uniform);
+            style_color(&b, uniform, &a);
+            mat = group_material(r, &a, NULL, 0, a.colored);
+            gi = mat < -1 ? mat : group_for(&gl, mat, 0, a.colored);
+            st = gi < 0 ? gi : vertex_map_init(&vm, nv);
+            for (m = 0; m + 2 < tri.n && st == PGR_OK; m += 3)
+            {
+                if (gl.flip)
+                {
+                    uint32_t rev[3];
+
+                    rev[0] = tri.v[m];
+                    rev[1] = tri.v[m + 2];
+                    rev[2] = tri.v[m + 1];
+                    st = add_corners(&gl, gi, &b, &vm, rev, 3);
+                }
+                else
+                    st = add_corners(&gl, gi, &b, &vm, &tri.v[m], 3);
+            }
+            vertex_map_free(&vm);
+        }
+    }
+    if (st == PGR_OK)
+        st = emit_groups(r, &gl, PGR_TRIANGLES, mesh);
+    if (st == PGR_ERR_PARSE)
+        pgr_warn(r->msg, "exact geometry object %u has an index past its vertices; it is left out", (unsigned)k);
+    groups_free(&gl);
+    free(tri.v);
+    return st;
+}
+
 /* One wire tessellation as a primitive of line segments, with the
    tessellation's material and its points' colours. */
 static int
@@ -1178,13 +1279,34 @@ part_tessellations(const reader *r, const prc_api_part *part, u32_list *api, u32
                 v.has = 1;
             }
         }
-        if (item->biased_tess_index > 0 && item->part_detail_index < r->nt)
         {
-            st = u32_push(api, item->part_detail_index);
+            int entry = 0;
+            uint32_t entry_api = 0, entry_a = 0, entry_b = 0;
+
+            if (item->biased_tess_index > 0 && item->part_detail_index < r->nt)
+            {
+                entry = 1;
+                entry_api = item->part_detail_index;
+                entry_a = item->tess_file_index;
+                entry_b = item->biased_tess_index;
+            }
+            else if (item->tess != NULL && item->tess->type == PRC_API_EXACT_GEOM && r->exact != NULL &&
+                     item->tess >= r->exact && item->tess < r->exact + r->nexact)
+            {
+                /* Exact geometry nanoPRC made for this item: it has no stored tessellation, or exact
+                   geometry only was asked for. Two parts with the same object share a mesh. */
+                entry = 1;
+                entry_b = (uint32_t)(item->tess - r->exact);
+                entry_api = EXACT_ENTRY | entry_b;
+                entry_a = 0xfffffffeu;
+            }
+            if (entry)
+            {
+            st = u32_push(api, entry_api);
             if (st == PGR_OK)
-                st = u32_push(stored, item->tess_file_index);
+                st = u32_push(stored, entry_a);
             if (st == PGR_OK)
-                st = u32_push(stored, item->biased_tess_index);
+                st = u32_push(stored, entry_b);
             if (st == PGR_OK && n == ncap)
             {
                 size_t c = ncap ? ncap * 2 : 16;
@@ -1207,6 +1329,7 @@ part_tessellations(const reader *r, const prc_api_part *part, u32_list *api, u32
                 (*has)[n++] = (uint8_t)v.has;
                 if (v.has)
                     *placed = 1;
+            }
             }
         }
         for (i = item->num_rep_items; i > 0 && st == PGR_OK; i--)
@@ -1277,9 +1400,19 @@ mesh_for_part(reader *r, const prc_api_part *part, int *mesh_out)
             st = u32_push(&stored, (uint32_t)m);
     for (j = 0; j < api.n && st == PGR_OK; j++)
     {
-        prc_api_tess *t = &r->tess[api.v[j]];
+        prc_api_tess *t;
         pgr_mesh *mesh = &r->s->meshes[m];
 
+        if (api.v[j] & EXACT_ENTRY)
+        {
+            r->xf = has[j] ? xfs + 16 * j : NULL;
+            st = add_exact(r, api.v[j] & ~EXACT_ENTRY, mesh);
+            r->st->exact++;
+            if (st == PGR_ERR_PARSE)
+                st = PGR_OK;
+            continue;
+        }
+        t = &r->tess[api.v[j]];
         if (r->unread[api.v[j]])
             continue;
         r->xf = has[j] ? xfs + 16 * j : NULL;
@@ -1291,7 +1424,7 @@ mesh_for_part(reader *r, const prc_api_part *part, int *mesh_out)
         {
             r->st->skipped++;
             pgr_warn_once(r->msg, PGR_WARN_EXTENSION,
-                          "markups and exact geometry are not read; they are skipped");
+                          "markups are not read; they are skipped");
         }
         if (st == PGR_ERR_PARSE)
         {
@@ -1507,9 +1640,9 @@ file_stem(const char *path)
     return out;
 }
 
-int
-pgr_prc_read(const char *path, const pgr_prc_read_options *options, pgr_scene *s,
-             pgr_prc_read_stats *stats)
+static int
+prc_read_once(const char *path, const pgr_prc_read_options *options, int exact_only, pgr_scene *s,
+              pgr_prc_read_stats *stats)
 {
     pgr_prc_read_stats st_local;
     pgr_prc_write_options wo;
@@ -1555,14 +1688,30 @@ pgr_prc_read(const char *path, const pgr_prc_read_options *options, pgr_scene *s
         prc_api_release_context(r.ctx);
         return PGR_ERR_PARSE;
     }
+    if (options != NULL && options->have_quality
+        && prc_api_set_exact_geom_quality(r.ctx, (prc_api_quality)options->quality) < 0)
+    {
+        pgr_error(r.msg, "%s: the exact geometry quality could not be set", path);
+        prc_api_release_data(r.ctx, r.data, NULL, 0, NULL, 0, NULL, 0, NULL);
+        prc_api_release_context(r.ctx);
+        return PGR_ERR_ARG;
+    }
     if (prc_api_prep_model_tree(r.ctx, r.data, &np, &nprod, &nm) != 0
         || prc_api_create_model_tree(r.ctx, r.data, &r.tree, np, nprod, nm) != 0
         || r.tree == NULL
-        || prc_api_get_number_tessellations(r.ctx, r.data, r.tree, &r.nt, &nlt, &nx, 0) != 0)
+        || prc_api_get_number_tessellations(r.ctx, r.data, r.tree, &r.nt, &nlt, &nx, (uint8_t)exact_only) != 0)
     {
-        pgr_error(r.msg, "%s: the model tree could not be read", path);
+        if (exact_only)
+        {
+            pgr_warn(r.msg, "%s: the exact geometry could not be tessellated", path);
+            st = PGR_EXACT_UNUSABLE;
+        }
+        else
+        {
+            pgr_error(r.msg, "%s: the model tree could not be read", path);
+            st = PGR_ERR_PARSE;
+        }
         prc_api_print_error_stack(r.ctx);
-        st = PGR_ERR_PARSE;
     }
 
     if (st == PGR_OK)
@@ -1611,6 +1760,72 @@ pgr_prc_read(const char *path, const pgr_prc_read_options *options, pgr_scene *s
         }
     }
 
+    /* The exact geometry: one object for each part that has some, with its shells and their faces. The shell and
+       face arrays are ours to allocate and free; the library fills them in and points each item at its object. */
+    if (st == PGR_OK && nx > 0)
+    {
+        uint32_t ko, js, jf, count = 0;
+
+        r.nexact = prc_api_get_number_exact_geom_objects(r.ctx, r.data);
+        r.exact = (prc_api_tess *)calloc(r.nexact ? r.nexact : 1, sizeof(prc_api_tess));
+        if (r.exact == NULL)
+        {
+            r.nexact = 0;
+            st = PGR_ERR_NOMEM;
+        }
+        for (ko = 0; st == PGR_OK && ko < r.nexact; ko++)
+        {
+            uint32_t nsh = prc_api_get_number_exact_geom_shells(r.ctx, r.data, ko);
+
+            r.exact[ko].num_shells = nsh;
+            r.exact[ko].shells = (prc_api_shell *)calloc(nsh ? nsh : 1, sizeof(prc_api_shell));
+            if (r.exact[ko].shells == NULL)
+            {
+                st = PGR_ERR_NOMEM;
+                break;
+            }
+            for (js = 0; js < nsh; js++)
+            {
+                uint32_t nf = prc_api_get_number_exact_geom_faces(r.ctx, r.data, ko, js);
+
+                r.exact[ko].shells[js].num_faces = nf;
+                r.exact[ko].shells[js].shell_faces = (prc_api_face *)calloc(nf ? nf : 1, sizeof(prc_api_face));
+                if (r.exact[ko].shells[js].shell_faces == NULL)
+                {
+                    st = PGR_ERR_NOMEM;
+                    break;
+                }
+            }
+        }
+        for (ko = 0; st == PGR_OK && ko < r.nexact; ko++)
+            for (js = 0; st == PGR_OK && js < (uint32_t)r.exact[ko].num_shells; js++)
+                for (jf = 0; jf < (uint32_t)r.exact[ko].shells[js].num_faces; jf++)
+                {
+                    if (prc_api_get_exact_geometry_tessellation_vertices(r.ctx, r.data, r.tree, ko, js, jf, count,
+                                                                         r.exact) < 0)
+                    {
+                        if (exact_only)
+                        {
+                            pgr_warn(r.msg, "%s: the exact geometry could not be tessellated", path);
+                            st = PGR_EXACT_UNUSABLE;
+                        }
+                        else
+                        {
+                            pgr_error(r.msg, "%s: the exact geometry could not be tessellated", path);
+                            st = PGR_ERR_PARSE;
+                        }
+                        prc_api_print_error_stack(r.ctx);
+                        break;
+                    }
+                    count++;
+                }
+    }
+    if (st == PGR_OK && exact_only && r.nexact == 0)
+    {
+        pgr_warn(r.msg, "%s: the file has no exact geometry to tessellate", path);
+        st = PGR_EXACT_UNUSABLE;
+    }
+
     if (st == PGR_OK)
         st = walk_tree(&r, root_m, conv, tol);
     if (st == PGR_OK && s->model_name == NULL)
@@ -1624,7 +1839,8 @@ pgr_prc_read(const char *path, const pgr_prc_read_options *options, pgr_scene *s
     stats->nodes = s->num_nodes;
 
     if (r.data != NULL)
-        prc_api_release_data(r.ctx, r.data, r.tess, r.tess != NULL ? r.nt : 0, NULL, 0, NULL, 0, r.tree);
+        prc_api_release_data(r.ctx, r.data, r.tess, r.tess != NULL ? r.nt : 0, NULL, 0, r.exact,
+                             r.exact != NULL ? r.nexact : 0, r.tree);
     if (r.tess != NULL)
     {
         /* release_data frees what the reader allocated inside each
@@ -1632,6 +1848,19 @@ pgr_prc_read(const char *path, const pgr_prc_read_options *options, pgr_scene *s
         for (k = 0; k < r.nt; k++)
             free(r.tess[k].tess_faces);
         free(r.tess);
+    }
+    if (r.exact != NULL)
+    {
+        uint32_t ko, js;
+
+        for (ko = 0; ko < r.nexact; ko++)
+            if (r.exact[ko].shells != NULL)
+            {
+                for (js = 0; js < (uint32_t)r.exact[ko].num_shells; js++)
+                    free(r.exact[ko].shells[js].shell_faces);
+                free(r.exact[ko].shells);
+            }
+        free(r.exact);
     }
     free(r.unread);
     free(r.texs);
@@ -1643,6 +1872,22 @@ pgr_prc_read(const char *path, const pgr_prc_read_options *options, pgr_scene *s
     {
         pgr_error(r.msg, "%s: the model tree is not a tree", path);
         st = PGR_ERR_PARSE;
+    }
+    return st;
+}
+
+int
+pgr_prc_read(const char *path, const pgr_prc_read_options *options, pgr_scene *s,
+             pgr_prc_read_stats *stats)
+{
+    int st = prc_read_once(path, options, options != NULL && options->exact_geom_only, s, stats);
+
+    if (st == PGR_EXACT_UNUSABLE)
+    {
+        /* Nothing was added to the scene yet. */
+        pgr_warn(options != NULL ? options->messages : NULL,
+                 "%s: exact geometry could not be used for this file; using its stored tessellations", path);
+        st = prc_read_once(path, options, 0, s, stats);
     }
     return st;
 }

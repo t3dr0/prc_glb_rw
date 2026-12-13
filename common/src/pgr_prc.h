@@ -97,13 +97,20 @@ typedef struct pgr_prc_read_options
     pgr_messages *messages;    /* NULL: messages go to stderr */
     int no_axis_convert;       /* 1: the PRC's +Z up is kept, not turned to +Y up */
     double units_per_metre;    /* PRC units per metre; <= 0 selects millimetres */
+    int have_quality;          /* 1: quality is set; else nanoPRC's default (fast) stands */
+    int quality;               /* how finely geometry stored only as exact geometry is tessellated:
+                                  0 fast, 1 medium, 2 exact (prc_api_quality) */
+    int exact_geom_only;       /* 1: every part is made from its exact geometry and the stored
+                                  tessellations are ignored; if that fails, or the file has none,
+                                  the stored ones are used, with a warning */
 } pgr_prc_read_options;
 
 typedef struct pgr_prc_read_stats
 {
     uint32_t nodes, meshes, primitives;
     uint32_t triangles, segments;
-    uint32_t skipped;          /* tessellations of kinds not read (markups, exact geometry) */
+    uint32_t skipped;          /* tessellations of kinds not read (markups) */
+    uint32_t exact;            /* parts made from their exact geometry, counted for each mesh they are in */
     uint32_t unread;           /* tessellations left out because nanoPRC could not read them */
     uint32_t materials;        /* scene materials made */
     uint32_t textures;         /* scene textures made, one per distinct image */
